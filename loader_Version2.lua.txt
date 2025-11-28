@@ -1,0 +1,191 @@
+-- Refactored loader with improved safety, retries, and host allowlist
+-- Keep in mind: this still fetches & executes remote code. For best security, add
+-- server-side signatures/checksums and verify them here before executing.
+
+local HttpService   = game:GetService("HttpService")
+local Players       = game:GetService("Players")
+local StarterGui    = game:GetService("StarterGui")
+local RunService    = game:GetService("RunService")
+
+--@types
+-- loader_config = { name: string, url: string, version?: string, author?: string }
+
+--@list_game_loaders (unchanged entries kept)
+local ___loaders = {
+	[121864768012064] = {
+		name    = "fish it",
+		url     = "https://api.luarmor.net/files/v3/loaders/0ef4e27ac6957fc36ee7113bffa52c69.lua",
+		version = "1.0.0",
+		author  = "Utuy",
+	},
+    [6911148748] = {
+        name    = "cedit",
+        url     = "https://api.luarmor.net/files/v3/loaders/69b3e3559dd7add9f6450a2e13e831ac.lua",
+        version = "4.2.5",
+        author  = "Utuy",
+    }
+}
+
+local ___default_loader = {
+	name    = "cedit",
+	url     = "https://api.luarmor.net/files/v3/loaders/69b3e3559dd7add9f6450a2e13e831ac.lua",
+	version = "4.2.5",
+	author  = "Utuy",
+}
+
+-- Allowed hosts to reduce risk of fetching from arbitrary endpoints.
+-- Add any hosts you trust to this table.
+local allowedHosts = {
+	["api.luarmor.net"] = true,
+	["getsades.net"]     = true,
+	["raw.githubusercontent.com"] = true,
+}
+
+local function safeNotify(title, text, duration)
+	duration = tonumber(duration) or 5
+	pcall(function()
+		StarterGui:SetCore("SendNotification", {
+			Title = tostring(title or "Notification"),
+			Text = tostring(text or ""),
+			Duration = duration,
+		})
+	end)
+end
+
+local function parseHostFromUrl(url)
+	if type(url) ~= "string" then return nil end
+	-- match host after scheme
+	local host = url:match("^https?://([^/]+)")
+	if not host then
+		-- maybe protocol-relative; try fallback
+		host = url:match("^([^/]+)")
+	end
+	return host and host:lower()
+end
+
+-- Placeholder: verify integrity/signature of content. Implement if you control the server.
+local function verifyContentPlaceholder(content, expected)
+	-- Example: compute hash and compare to known value
+	-- local computed = HttpService:GenerateGUID(false) -- replace with real hash
+	-- return computed == expected
+	return true -- currently no verification; DO NOT rely on this in production
+end
+
+local function fetchWithRetries(url, attempts, delayBase)
+	attempts = tonumber(attempts) or 3
+	delayBase = tonumber(delayBase) or 0.5
+
+	for i = 1, attempts do
+		local ok, result = pcall(function()
+			-- Use HttpService:GetAsync (roblox API). second param "noCache" can be true.
+			return HttpService:GetAsync(url, true)
+		end)
+
+		if ok and type(result) == "string" and #result > 0 then
+			return true, result
+		end
+
+		-- result may contain the error message
+		local errMsg = tostring(result)
+		warn(("[loader] attempt %d/%d failed: %s"):format(i, attempts, errMsg))
+
+		if i < attempts then
+			local waitTime = delayBase * (2 ^ (i - 1))
+			-- use task.wait for better precision / compatibility
+			if RunService:IsStudio() then
+				-- In Studio, task.wait works; continue
+				task.wait(waitTime)
+			else
+				task.wait(waitTime)
+			end
+		end
+	end
+
+	return false, "all attempts failed"
+end
+
+local function compileAndRun(content, sourceUrl)
+	if type(content) ~= "string" then
+		return false, "no content to compile"
+	end
+
+	-- loadstring is available in Luau. Use pcall to capture compilation/runtime errors.
+	local fn, compileErr = loadstring(content, ("@%s"):format(tostring(sourceUrl)))
+	if not fn then
+		return false, ("compile error: %s"):format(tostring(compileErr))
+	end
+
+	local ok, execErr = pcall(function()
+		-- Run in protected call so errors don't crash the loader.
+		fn()
+	end)
+
+	if not ok then
+		return false, ("runtime error: %s"):format(tostring(execErr))
+	end
+
+	return true
+end
+
+local function __load_script(url)
+	if type(url) ~= "string" or url == "" then
+		warn("[loader] invalid url provided")
+		safeNotify("Loader", "Invalid loader URL")
+		return false
+	end
+
+	-- Host allowlist check
+	local host = parseHostFromUrl(url)
+	if not host or not allowedHosts[host] then
+		warn(("[loader] blocked host or unable to parse host: %s"):format(tostring(host)))
+		safeNotify("Loader", "Blocked loader host")
+		return false
+	end
+
+	-- Fetch with retries
+	local ok, contentOrErr = fetchWithRetries(url, 3, 0.5)
+	if not ok then
+		warn("[loader] failed to fetch:", contentOrErr)
+		safeNotify("Loader", "Failed to download loader")
+		return false
+	end
+
+	-- Optional: verify content integrity (add real verification)
+	if not verifyContentPlaceholder(contentOrErr, nil) then
+		warn("[loader] content verification failed for", url)
+		safeNotify("Loader", "Loader verification failed")
+		return false
+	end
+
+	-- Compile & execute in protected call
+	local runOk, runErr = compileAndRun(contentOrErr, url)
+	if not runOk then
+		warn("[loader] execution failed:", runErr)
+		safeNotify("Loader", "Failed to execute loader")
+		return false
+	end
+
+	return true
+end
+
+--@main loader selection & execution
+local current_place_id = tonumber(game.PlaceId) or 0
+local loader_config = ___loaders[current_place_id] or ___default_loader
+
+-- Validate loader_config
+if type(loader_config) ~= "table" or type(loader_config.url) ~= "string" then
+	warn("[loader] invalid loader configuration; aborting")
+	safeNotify("Loader", "Invalid loader configuration")
+	return
+end
+
+-- Run in a spawn to avoid blocking important startup code
+task.spawn(function()
+	local ok = __load_script(loader_config.url)
+	if ok then
+		safeNotify("Loader", ("Loaded %s (%s)"):format(tostring(loader_config.name or "loader"), tostring(loader_config.version or "")), 3)
+	else
+		-- final fallback notification already sent in functions, but a short message here too
+		safeNotify("Loader", "Loader failed to start", 4)
+	end
+end)
