@@ -1,6 +1,5 @@
-local OrionLib = loadstring(game:HttpGet(('https://raw.githubusercontent.com/shlexware/Orion/main/source')))()
 local Window = OrionLib:MakeWindow({
-    Name = "Fish It! | By Igcool", 
+    Name = "Fish It! | By Utuy", 
     HidePremium = false,
     SaveConfig = true, 
     ConfigFolder = "FishConfig",
